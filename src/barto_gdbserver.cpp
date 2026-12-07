@@ -246,6 +246,7 @@ namespace barto_gdbserver {
 	std::string profile_outname;
 	int profile_num_frames{};
 	int profile_frame_count{};
+	int frames_left{}; // "monitor frames": vsyncs left to run before stopping
 	std::unique_ptr<cpu_profiler_unwind[]> profile_unwind{};
 
 	enum class state {
@@ -254,6 +255,7 @@ namespace barto_gdbserver {
 		debugging,
 		profile,
 		profiling,
+		frames,
 	};
 
 	state debugger_state{ state::inited };
@@ -504,6 +506,25 @@ namespace barto_gdbserver {
 		}
 	}
 
+	// Redraws the last emulated frame and returns it as packed 8-bit RGB (FS-UAE's frame buffer
+	// is BGRA).
+	static std::unique_ptr<uint8_t[]> get_frame_rgb(int& w, int& h) {
+		redraw_frame();
+		auto frame = uae_fsvideo_getframe();
+		w = frame->width;
+		h = frame->height;
+		uint8_t *bi_bits = frame->buffer;
+		auto bits = std::make_unique<uint8_t[]>(w * 3 * h);
+		for(int y = 0; y < h; y++) {
+			for(int x = 0; x < w; x++) {
+				bits[y * w * 3 + x * 3 + 0] = bi_bits[y * w * 4 + x * 4 + 2];
+				bits[y * w * 3 + x * 3 + 1] = bi_bits[y * w * 4 + x * 4 + 1];
+				bits[y * w * 3 + x * 3 + 2] = bi_bits[y * w * 4 + x * 4 + 0];
+			}
+		}
+		return bits;
+	}
+
 	void handle_packet() {
 		tracker _;
 		if(data_available()) {
@@ -686,6 +707,41 @@ namespace barto_gdbserver {
 											deactivate_debugger();
 											return; // response is sent when profile is finished (vsync)
 										}
+									} else if(cmd.substr(0, strlen("frames ")) == "frames ") {
+										// syntax: monitor frames <n>
+										// Runs the emulation for n frames, then stops again.
+										// The reply is sent when it stops (vsync).
+										frames_left = atoi(cmd.c_str() + strlen("frames "));
+										if(frames_left > 0) {
+											send_ack(ack);
+											debugger_state = state::frames;
+											deactivate_debugger();
+											return;
+										}
+										response += "E01";
+									} else if(cmd.substr(0, strlen("screenshot ")) == "screenshot ") {
+										// syntax: monitor screenshot <file.png>
+										// Writes the last emulated frame as a PNG.
+										auto path = cmd.substr(strlen("screenshot "));
+										int w, h;
+										auto bits = get_frame_rgb(w, h);
+										if(stbi_write_png(path.c_str(), w, h, 3, bits.get(), w * 3))
+											response += "OK";
+										else
+											response += "E01";
+									} else if(cmd.substr(0, strlen("input ")) == "input ") {
+										// syntax: monitor input <event> <state>
+										// Sends an input event by its config name, as in the
+										// input mapping options (JOY2_UP, JOY2_FIRE_BUTTON,
+										// KEY_SPACE, ...). State is 1 for pressed, 0 for released.
+										auto args = cmd.substr(strlen("input "));
+										auto space = args.find(' ');
+										auto event = args.substr(0, space);
+										int event_state = space != std::string::npos ? atoi(args.c_str() + space + 1) : 1;
+										if(inputdevice_uaelib(event.c_str(), event_state, 1, false))
+											response += "OK";
+										else
+											response += "E01";
 									} else if(cmd == "reset" && debugging_trigger) {
 										savestate_quick(1, 0); // restore state saved at process entry
 										barto_debug_resources_count = 0;
@@ -979,6 +1035,15 @@ namespace barto_gdbserver {
 		static uae_u8* profile_custom_agacolors{};
 		static FILE* profile_outfile{};
 
+		if(debugger_state == state::frames) {
+			if(--frames_left <= 0) {
+				send_response("$OK");
+				debugger_state = state::debugging;
+				activate_debugger();
+			}
+			return;
+		}
+
 		if(debugger_state == state::profile) {
 start_profile:
 			// start profiling
@@ -1132,21 +1197,8 @@ start_profile:
 			fwrite(get_cpu_profiler_output(), sizeof(uae_u32), profile_count, profile_outfile);
 
 			// write screenshot
-			redraw_frame();
-			auto frame = uae_fsvideo_getframe();
-
-			// need to flip bits and swap rgb channels
-			int w = frame->width;
-			int h = frame->height;
-			uint8_t *bi_bits = frame->buffer;
-			auto bits = std::make_unique<uint8_t[]>(w * 3 * h);
-			for(int y = 0; y < h; y++) {
-				for(int x = 0; x < w; x++) {
-					bits[y * w * 3 + x * 3 + 0] = bi_bits[y * w * 4 + x * 4 + 2];
-					bits[y * w * 3 + x * 3 + 1] = bi_bits[y * w * 4 + x * 4 + 1];
-					bits[y * w * 3 + x * 3 + 2] = bi_bits[y * w * 4 + x * 4 + 0];
-				}
-			}
+			int w, h;
+			auto bits = get_frame_rgb(w, h);
 			struct write_context_t {
 				uint8_t data[2'000'000]{};
 				int size = 0;
