@@ -4708,6 +4708,7 @@ void draw_lines(int end, int section)
 		}
 		if (whereline < 0) {
 			lastline = line;
+			vb->last_drawn_line++;
 			continue;
 		}
 		if (y_start < 0) {
