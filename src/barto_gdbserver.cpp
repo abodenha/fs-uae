@@ -528,7 +528,10 @@ namespace barto_gdbserver {
 	void handle_packet() {
 		tracker _;
 		if(data_available()) {
-			char buf[512];
+			// Room for a whole packet: qSupported says PacketSize=512, which is
+			// hex, so gdb sends M packets of up to 0x512 (1298) bytes, plus
+			// framing ("$", "#xx") and acks.
+			char buf[2048];
 			auto result = recv(gdbconn, buf, sizeof(buf) - 1, 0);
 			if(result > 0) {
 				buf[result] = '\0';
@@ -985,6 +988,31 @@ namespace barto_gdbserver {
 											adr++;
 										}
 										response += mem;
+									} else
+										response += "E01";
+								} else if(request[0] == 'M') { // write memory: M addr,len:hexdata
+									auto comma = request.find(',');
+									auto colon = request.find(':');
+									if(comma != std::string::npos && colon != std::string::npos && comma < colon) {
+										uaecptr adr = strtoul(request.data() + strlen("M"), nullptr, 16);
+										size_t len = strtoul(request.data() + comma + 1, nullptr, 16);
+										auto data = from_hex(request.substr(colon + 1));
+										barto_log("GDBSERVER: write 0x%x bytes at 0x%x\n", (unsigned)len, adr);
+										// Check the whole range first, so a bad address writes nothing.
+										// Only RAM: a ROM bank's bput ignores the write, and gdb would
+										// think it worked.
+										bool ok = data.length() == len;
+										for(size_t i = 0; ok && i < len; i++) {
+											ok = debug_safe_addr(adr + i, 1) && (get_mem_bank(adr + i).flags & ABFLAG_RAM);
+										}
+										if(ok) {
+											for(size_t i = 0; i < len; i++)
+												get_mem_bank(adr + i).bput(adr + i, (uae_u8)data[i]);
+											response += "OK";
+										} else {
+											barto_log("GDBSERVER: can't write 0x%x bytes at 0x%x\n", (unsigned)len, adr);
+											response += "E01";
+										}
 									} else
 										response += "E01";
 								}
