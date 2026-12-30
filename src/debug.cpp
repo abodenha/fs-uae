@@ -138,6 +138,15 @@ void deactivate_debugger (void)
 	processname = NULL;
 	debugmem_enable();
 	debug_pc = 0xffffffff;
+}
+
+// Leave the interactive debugger. The key that entered the last command is
+// still down, so don't let its release through to the Amiga. Only for commands
+// typed by the user: the GDB server resumes without a key press, and must call
+// deactivate_debugger() or the next real release would be lost.
+static void leave_interactive_debugger (void)
+{
+	deactivate_debugger();
 	keybuf_ignore_next_release();
 }
 
@@ -6850,7 +6859,7 @@ static bool ppcmode, asmmode;
 
 		case 'q':
 			uae_quit();
-			deactivate_debugger();
+			leave_interactive_debugger();
 			return true;
 
 		case 'g':
@@ -6862,14 +6871,14 @@ static bool ppcmode, asmmode;
 				m68k_setpc(addr);
 				fill_prefetch();
 			}
-			deactivate_debugger();
+			leave_interactive_debugger();
 			return true;
 
 		case 'x':
 			if (_totupper(inptr[0]) == 'X') {
 				debugger_change(-1);
 			} else {
-				deactivate_debugger();
+				leave_interactive_debugger();
 				close_console();
 				return true;
 			}
