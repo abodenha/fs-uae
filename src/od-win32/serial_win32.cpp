@@ -179,7 +179,6 @@ bool shmem_serial_create(void)
 #endif
 
 static int data_in_serdat; /* new data written to SERDAT */
-static evt_t data_in_serdat_delay;
 static evt_t serper_tx_evt;
 static int serper_tx_per, serper_tx_bits, serper_tx_cycles;
 static int data_in_serdatr; /* new data received */
@@ -670,7 +669,6 @@ static void sersend_end(uae_u32 v)
 	data_in_sershift = 0;
 	serdatcopy();
 	data_in_serdat = 0;
-	data_in_serdat_delay = get_cycles() + CYCLE_UNIT;
 }
 
 static void sersend_serloop(uae_u32 v)
@@ -901,7 +899,7 @@ static void SERDAT_send(uae_u32 v)
 uae_u16 SERDATR(void)
 {
 	serdatr &= 0x03ff;
-	if (!data_in_serdat || (ser_accurate && get_cycles() >= data_in_serdat_delay)) {
+	if (!data_in_serdat) {
 		serdatr |= 0x2000; // TBE (Transmit buffer empty)
 	}
 	if (!data_in_sershift && (serdatr & 0x2000)) {
