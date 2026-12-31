@@ -563,6 +563,8 @@ void flushser(void)
 
 int readseravail (bool *breakcond)
 {
+	/* None of the ports below can detect a break. */
+	*breakcond = false;
 	if (tcpserial) {
 		if (tcp_is_connected ()) {
 			int err = uae_socket_select_read(serialconn);
